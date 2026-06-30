@@ -158,8 +158,6 @@ def build_labeled_dataset(
     rows_by_language: Dict[str, Dict[str, TrainRow]],
     streaming: bool,
 ):
-    from datasets import Audio
-
     datasets_by_language = []
     for language, rows_by_id in sorted(rows_by_language.items()):
         ids = set(rows_by_id)
@@ -183,7 +181,10 @@ def build_labeled_dataset(
             return sample
 
         dataset = dataset.map(attach_label)
-        dataset = dataset.cast_column("audio", Audio(sampling_rate=16000))
+        if not streaming:
+            from datasets import Audio
+
+            dataset = dataset.cast_column("audio", Audio(sampling_rate=16000))
         datasets_by_language.append(dataset)
 
     return combine_datasets(datasets_by_language, streaming=streaming)
@@ -196,8 +197,6 @@ def build_unlabeled_split(
     split_name: str,
     streaming: bool,
 ):
-    from datasets import Audio
-
     dataset = load_hf_split(
         dataset_name=dataset_name,
         config_name=f"{language}_asr",
@@ -211,7 +210,11 @@ def build_unlabeled_split(
         return sample
 
     dataset = dataset.map(attach_language)
-    return dataset.cast_column("audio", Audio(sampling_rate=16000))
+    if not streaming:
+        from datasets import Audio
+
+        dataset = dataset.cast_column("audio", Audio(sampling_rate=16000))
+    return dataset
 
 
 def make_tokenizers(model_id: str, languages: Iterable[str], task: str):
@@ -236,16 +239,39 @@ def make_tokenizers(model_id: str, languages: Iterable[str], task: str):
     return tokenizers, fallback
 
 
+def extract_input_features(audio, feature_extractor):
+    audio_array = audio.get("array")
+    sampling_rate = audio.get("sampling_rate")
+    target_sampling_rate = feature_extractor.sampling_rate
+
+    if audio_array is None:
+        raise ValueError("Audio sample is missing the decoded 'array' field.")
+    if sampling_rate is None:
+        raise ValueError("Audio sample is missing the 'sampling_rate' field.")
+    if sampling_rate != target_sampling_rate:
+        import librosa
+        import numpy as np
+
+        audio_array = librosa.resample(
+            np.asarray(audio_array),
+            orig_sr=sampling_rate,
+            target_sr=target_sampling_rate,
+        )
+        sampling_rate = target_sampling_rate
+
+    return feature_extractor(
+        audio_array,
+        sampling_rate=sampling_rate,
+    ).input_features[0]
+
+
 def preprocess_labeled_dataset(dataset, feature_extractor, tokenizers):
     column_names = dataset.column_names
 
     def prepare_sample(sample):
         audio = sample["audio"]
         tokenizer = tokenizers[sample["language"]]
-        sample["input_features"] = feature_extractor(
-            audio["array"],
-            sampling_rate=audio["sampling_rate"],
-        ).input_features[0]
+        sample["input_features"] = extract_input_features(audio, feature_extractor)
         sample["labels"] = tokenizer(sample["transcription"]).input_ids
         return sample
 
@@ -268,10 +294,7 @@ def preprocess_unlabeled_dataset(dataset, feature_extractor):
         return {
             "id": sample["id"],
             "language": sample["language"],
-            "input_features": feature_extractor(
-                audio["array"],
-                sampling_rate=audio["sampling_rate"],
-            ).input_features[0],
+            "input_features": extract_input_features(audio, feature_extractor),
         }
 
     return dataset.map(
