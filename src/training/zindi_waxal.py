@@ -14,7 +14,7 @@ DEFAULT_SUBMISSION_PATH = "outputs/submission.csv"
 
 ZINDI_TO_WHISPER_LANGUAGE = {
     "lin": "lingala",
-    "lug": "luganda",
+    "lug": None,
     "sna": "shona",
 }
 
@@ -57,6 +57,10 @@ def load_local_env():
     except ImportError:
         return
     load_dotenv()
+
+
+def whisper_language_for(language: str) -> Optional[str]:
+    return ZINDI_TO_WHISPER_LANGUAGE.get(language, language)
 
 
 def read_train_rows(path: Path) -> List[TrainRow]:
@@ -223,13 +227,23 @@ def make_tokenizers(model_id: str, languages: Iterable[str], task: str):
     tokenizers = {}
     fallback = WhisperTokenizer.from_pretrained(model_id, task=task)
     for language in sorted(set(languages)):
-        whisper_language = ZINDI_TO_WHISPER_LANGUAGE.get(language, language)
+        whisper_language = whisper_language_for(language)
+        if whisper_language is None:
+            print(
+                f"Warning: Whisper does not support a language prompt for '{language}'. "
+                "Using the model default tokenizer for this language."
+            )
+            tokenizers[language] = fallback
+            continue
         try:
-            tokenizers[language] = WhisperTokenizer.from_pretrained(
+            tokenizer = WhisperTokenizer.from_pretrained(
                 model_id,
                 language=whisper_language,
                 task=task,
             )
+            # Whisper validates some language names lazily when prefix tokens are read.
+            _ = tokenizer.prefix_tokens
+            tokenizers[language] = tokenizer
         except ValueError:
             print(
                 f"Warning: Whisper tokenizer does not know language '{whisper_language}'. "
@@ -490,7 +504,9 @@ class PredictionCollator:
 
 
 def decoder_prompt_ids(processor, language: str, task: str):
-    whisper_language = ZINDI_TO_WHISPER_LANGUAGE.get(language, language)
+    whisper_language = whisper_language_for(language)
+    if whisper_language is None:
+        return None
     try:
         return processor.get_decoder_prompt_ids(language=whisper_language, task=task)
     except ValueError:
