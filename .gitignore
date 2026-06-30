@@ -12,6 +12,3 @@ wandb
 outputs/
 checkpoints/
 .cache/huggingface/
-submission*.csv
-Train*.csv
-Test*.csv

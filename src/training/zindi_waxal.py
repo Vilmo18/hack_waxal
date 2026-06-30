@@ -42,6 +42,23 @@ def split_csv_arg(value: str) -> List[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def normalize_report_to(value: Optional[str]) -> List[str]:
+    if value is None:
+        return []
+    value = value.strip()
+    if value.lower() in {"", "none", "null", "false", "off"}:
+        return []
+    return split_csv_arg(value)
+
+
+def load_local_env():
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv()
+
+
 def read_train_rows(path: Path) -> List[TrainRow]:
     with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle, escapechar="\\")
@@ -379,7 +396,20 @@ def train(args):
     processor.save_pretrained(output_dir)
     metric_tokenizer.save_pretrained(output_dir)
 
-    report_to = [] if args.report_to in {None, "none", ""} else [args.report_to]
+    report_to = normalize_report_to(args.report_to)
+    if report_to:
+        os.environ.pop("WANDB_DISABLED", None)
+    else:
+        os.environ.setdefault("WANDB_DISABLED", "true")
+    if "wandb" in report_to:
+        os.environ.setdefault("WANDB_PROJECT", args.wandb_project)
+        if args.wandb_run_name:
+            os.environ["WANDB_NAME"] = args.wandb_run_name
+        if not os.getenv("WANDB_API_KEY"):
+            print(
+                "Warning: --report_to includes wandb, but WANDB_API_KEY is not set."
+            )
+
     training_args = Seq2SeqTrainingArguments(
         output_dir=str(output_dir),
         per_device_train_batch_size=args.train_batch_size,
@@ -599,6 +629,8 @@ def build_parser():
     train_parser.add_argument("--use_peft", type=parse_bool, default=False)
     train_parser.add_argument("--load_in_8bit", type=parse_bool, default=False)
     train_parser.add_argument("--report_to", default="none")
+    train_parser.add_argument("--wandb_project", default="hack_waxal")
+    train_parser.add_argument("--wandb_run_name", default=None)
     train_parser.add_argument("--resume_from_checkpoint", default=None)
     train_parser.set_defaults(func=train)
 
@@ -624,7 +656,7 @@ def build_parser():
 
 
 def main():
-    os.environ.setdefault("WANDB_DISABLED", "true")
+    load_local_env()
     parser = build_parser()
     args = parser.parse_args()
     args.func(args)

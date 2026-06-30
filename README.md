@@ -97,6 +97,21 @@ python3 -m src.training.zindi_waxal train \
   --gradient_accumulation_steps 2
 ```
 
+To log training metrics to Weights & Biases, set your API key outside git and
+add `--report_to wandb`:
+
+```bash
+export WANDB_API_KEY="<your-wandb-api-key>"
+
+python3 -m src.training.zindi_waxal train \
+  --train_csv Train.csv \
+  --model_id openai/whisper-small \
+  --output_dir outputs/waxal-whisper-small \
+  --max_steps 1000 \
+  --report_to wandb \
+  --wandb_project hack_waxal
+```
+
 After training, generate the Zindi submission file from `Test.csv`:
 
 ```bash
