@@ -112,6 +112,18 @@ python3 -m src.training.zindi_waxal train \
   --wandb_project hack_waxal
 ```
 
+By default, periodic evaluation logs validation loss only. For generated WER
+and CER during training, use batch size 1 because the validation split is
+multilingual:
+
+```bash
+python3 -m src.training.zindi_waxal train \
+  --train_csv Train.csv \
+  --output_dir outputs/waxal-whisper-small \
+  --predict_with_generate true \
+  --eval_batch_size 1
+```
+
 After training, generate the Zindi submission file from `Test.csv`:
 
 ```bash

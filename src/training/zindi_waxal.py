@@ -356,7 +356,8 @@ def prepare_model(model_id: str, use_peft: bool, load_in_8bit: bool):
 def make_compute_metrics(tokenizer):
     import evaluate
 
-    metric = evaluate.load("wer")
+    wer_metric = evaluate.load("wer")
+    cer_metric = evaluate.load("cer")
 
     def compute_metrics(pred):
         pred_ids = pred.predictions
@@ -372,8 +373,9 @@ def make_compute_metrics(tokenizer):
             skip_special_tokens=True,
             normalize=True,
         )
-        wer = 100 * metric.compute(predictions=pred_str, references=label_str)
-        return {"wer": wer}
+        wer = 100 * wer_metric.compute(predictions=pred_str, references=label_str)
+        cer = 100 * cer_metric.compute(predictions=pred_str, references=label_str)
+        return {"wer": wer, "cer": cer}
 
     return compute_metrics
 
@@ -459,13 +461,13 @@ def train(args):
         fp16=args.fp16,
         optim=args.optim,
         evaluation_strategy="steps",
-        predict_with_generate=True,
+        predict_with_generate=args.predict_with_generate,
         generation_max_length=args.generation_max_length,
         save_steps=args.save_steps,
         eval_steps=args.eval_steps,
         logging_steps=args.logging_steps,
         load_best_model_at_end=True,
-        metric_for_best_model="wer",
+        metric_for_best_model="wer" if args.predict_with_generate else "eval_loss",
         greater_is_better=False,
         push_to_hub=False,
         report_to=report_to,
@@ -480,7 +482,11 @@ def train(args):
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         data_collator=DataCollatorSpeechSeq2SeqWithPadding(processor=processor),
-        compute_metrics=make_compute_metrics(metric_tokenizer),
+        compute_metrics=(
+            make_compute_metrics(metric_tokenizer)
+            if args.predict_with_generate
+            else None
+        ),
         tokenizer=processor.feature_extractor,
     )
     trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
@@ -661,6 +667,7 @@ def build_parser():
     train_parser.add_argument("--save_steps", type=int, default=250)
     train_parser.add_argument("--eval_steps", type=int, default=250)
     train_parser.add_argument("--logging_steps", type=int, default=25)
+    train_parser.add_argument("--predict_with_generate", type=parse_bool, default=False)
     train_parser.add_argument("--generation_max_length", type=int, default=225)
     train_parser.add_argument("--optim", default="adamw_torch")
     train_parser.add_argument("--fp16", type=parse_bool, default=False)
