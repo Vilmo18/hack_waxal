@@ -36,7 +36,7 @@ BASE_DEPS = [
 DEPLOYMENT_DEPS = [
     "torch",
     "transformers==4.42.3",
-    "pydantic==2.7.3",
+    "pydantic==2.13.4",
     "prometheus-client==0.20.0",
     "fastapi==0.111.0",
     "uvicorn==0.30.1",
