@@ -59,6 +59,11 @@ def load_local_env():
     load_dotenv()
 
 
+def configure_huggingface_timeouts():
+    os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+
+
 def whisper_language_for(language: str) -> Optional[str]:
     return ZINDI_TO_WHISPER_LANGUAGE.get(language, language)
 
@@ -138,6 +143,29 @@ def load_hf_split(dataset_name, config_name, split_name, streaming):
         streaming=streaming,
         trust_remote_code=True,
     )
+
+
+def cache_dataset(args):
+    rows = read_train_rows(Path(args.train_csv))
+    languages = sorted({row.language for row in rows})
+    splits = args.splits
+
+    print(
+        "Caching WAXAL ASR data for languages "
+        f"{', '.join(languages)} and splits {', '.join(splits)}."
+    )
+    for language in languages:
+        for split_name in splits:
+            print(f"Downloading/cache-loading {language}_asr/{split_name}...")
+            dataset = load_hf_split(
+                dataset_name=args.dataset_name,
+                config_name=f"{language}_asr",
+                split_name=split_name,
+                streaming=False,
+            )
+            print(f"Cached {language}_asr/{split_name}: {len(dataset)} rows")
+
+    print("Done. You can now train with --streaming false.")
 
 
 def combine_datasets(datasets_by_language, streaming: bool):
@@ -408,15 +436,11 @@ def train(args):
     processor = WhisperProcessor.from_pretrained(args.model_id, task=args.task)
     tokenizers, metric_tokenizer = make_tokenizers(args.model_id, languages, args.task)
     model = prepare_model(args.model_id, args.use_peft, args.load_in_8bit)
+    do_eval = args.evaluation_strategy != "no"
 
     train_dataset = build_labeled_dataset(
         dataset_name=args.dataset_name,
         rows_by_language=train_rows,
-        streaming=args.streaming,
-    )
-    eval_dataset = build_labeled_dataset(
-        dataset_name=args.dataset_name,
-        rows_by_language=eval_rows,
         streaming=args.streaming,
     )
     train_dataset = preprocess_labeled_dataset(
@@ -424,11 +448,18 @@ def train(args):
         feature_extractor,
         tokenizers,
     )
-    eval_dataset = preprocess_labeled_dataset(
-        eval_dataset,
-        feature_extractor,
-        tokenizers,
-    )
+    eval_dataset = None
+    if do_eval:
+        eval_dataset = build_labeled_dataset(
+            dataset_name=args.dataset_name,
+            rows_by_language=eval_rows,
+            streaming=args.streaming,
+        )
+        eval_dataset = preprocess_labeled_dataset(
+            eval_dataset,
+            feature_extractor,
+            tokenizers,
+        )
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -449,10 +480,19 @@ def train(args):
                 "Warning: --report_to includes wandb, but WANDB_API_KEY is not set."
             )
 
+    eval_batch_size = args.eval_batch_size
+    if args.predict_with_generate and eval_batch_size != 1:
+        print(
+            "Warning: --predict_with_generate true requires eval batch size 1 "
+            "for multilingual Whisper evaluation. Overriding "
+            f"--eval_batch_size {eval_batch_size} to 1."
+        )
+        eval_batch_size = 1
+
     training_args = Seq2SeqTrainingArguments(
         output_dir=str(output_dir),
         per_device_train_batch_size=args.train_batch_size,
-        per_device_eval_batch_size=args.eval_batch_size,
+        per_device_eval_batch_size=eval_batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         learning_rate=args.learning_rate,
         max_steps=args.max_steps,
@@ -460,14 +500,16 @@ def train(args):
         gradient_checkpointing=args.gradient_checkpointing,
         fp16=args.fp16,
         optim=args.optim,
-        evaluation_strategy="steps",
+        evaluation_strategy=args.evaluation_strategy,
         predict_with_generate=args.predict_with_generate,
         generation_max_length=args.generation_max_length,
         save_steps=args.save_steps,
         eval_steps=args.eval_steps,
         logging_steps=args.logging_steps,
-        load_best_model_at_end=True,
-        metric_for_best_model="wer" if args.predict_with_generate else "eval_loss",
+        load_best_model_at_end=args.load_best_model_at_end and do_eval,
+        metric_for_best_model=(
+            "wer" if args.predict_with_generate else "eval_loss"
+        ) if do_eval else None,
         greater_is_better=False,
         push_to_hub=False,
         report_to=report_to,
@@ -484,7 +526,7 @@ def train(args):
         data_collator=DataCollatorSpeechSeq2SeqWithPadding(processor=processor),
         compute_metrics=(
             make_compute_metrics(metric_tokenizer)
-            if args.predict_with_generate
+            if do_eval and args.predict_with_generate
             else None
         ),
         tokenizer=processor.feature_extractor,
@@ -651,6 +693,20 @@ def build_parser():
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    cache_parser = subparsers.add_parser(
+        "cache",
+        help="Download/cache only the WAXAL ASR languages present in Train.csv.",
+    )
+    add_shared_args(cache_parser)
+    cache_parser.add_argument("--train_csv", default="Train.csv")
+    cache_parser.add_argument(
+        "--splits",
+        type=split_csv_arg,
+        default=["train", "validation"],
+        help="Comma-separated WAXAL splits to cache.",
+    )
+    cache_parser.set_defaults(func=cache_dataset)
+
     train_parser = subparsers.add_parser("train", help="Fine-tune locally on Train.csv.")
     add_shared_args(train_parser)
     train_parser.add_argument("--train_csv", default="Train.csv")
@@ -665,6 +721,11 @@ def build_parser():
     train_parser.add_argument("--learning_rate", type=float, default=1e-5)
     train_parser.add_argument("--warmup_steps", type=int, default=50)
     train_parser.add_argument("--save_steps", type=int, default=250)
+    train_parser.add_argument(
+        "--evaluation_strategy",
+        choices=["no", "steps", "epoch"],
+        default="steps",
+    )
     train_parser.add_argument("--eval_steps", type=int, default=250)
     train_parser.add_argument("--logging_steps", type=int, default=25)
     train_parser.add_argument("--predict_with_generate", type=parse_bool, default=False)
@@ -677,6 +738,7 @@ def build_parser():
     train_parser.add_argument("--report_to", default="none")
     train_parser.add_argument("--wandb_project", default="hack_waxal")
     train_parser.add_argument("--wandb_run_name", default=None)
+    train_parser.add_argument("--load_best_model_at_end", type=parse_bool, default=True)
     train_parser.add_argument("--resume_from_checkpoint", default=None)
     train_parser.set_defaults(func=train)
 
@@ -703,6 +765,7 @@ def build_parser():
 
 def main():
     load_local_env()
+    configure_huggingface_timeouts()
     parser = build_parser()
     args = parser.parse_args()
     args.func(args)

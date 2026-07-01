@@ -97,6 +97,25 @@ python3 -m src.training.zindi_waxal train \
   --gradient_accumulation_steps 2
 ```
 
+To avoid mid-training network timeouts, pre-download/cache only the WAXAL ASR
+languages present in `Train.csv`, then train from the local cache:
+
+```bash
+python3 -m src.training.zindi_waxal cache \
+  --train_csv Train.csv \
+  --splits train,validation
+
+python3 -m src.training.zindi_waxal train \
+  --train_csv Train.csv \
+  --model_id openai/whisper-small \
+  --output_dir outputs/waxal-whisper-small \
+  --streaming false \
+  --max_steps 1000 \
+  --train_batch_size 4 \
+  --eval_batch_size 1 \
+  --gradient_accumulation_steps 1
+```
+
 To log training metrics to Weights & Biases, set your API key outside git and
 add `--report_to wandb`:
 
@@ -122,6 +141,17 @@ python3 -m src.training.zindi_waxal train \
   --output_dir outputs/waxal-whisper-small \
   --predict_with_generate true \
   --eval_batch_size 1
+```
+
+If the cluster network times out while streaming validation files from Hugging
+Face, disable periodic evaluation and keep training:
+
+```bash
+python3 -m src.training.zindi_waxal train \
+  --train_csv Train.csv \
+  --output_dir outputs/waxal-whisper-small \
+  --evaluation_strategy no \
+  --load_best_model_at_end false
 ```
 
 After training, generate the Zindi submission file from `Test.csv`:
